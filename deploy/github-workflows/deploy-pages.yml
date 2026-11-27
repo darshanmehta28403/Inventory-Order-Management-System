@@ -1,0 +1,53 @@
+name: Deploy frontend to GitHub Pages
+
+# Builds the React app and publishes it to https://<user>.github.io/<repo>/
+# One-time setup: repo Settings -> Pages -> Source: "GitHub Actions".
+#
+# Without the API_URL repository variable the site runs in DEMO MODE (in-browser
+# mock API). To point it at a real deployed backend, add a repository variable
+# API_URL = https://your-api.onrender.com/api/v1  (Settings -> Secrets and variables -> Actions -> Variables)
+# and set CORS_ORIGINS=https://<user>.github.io and COOKIE_SAMESITE=none on the API.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+          VITE_API_URL: ${{ vars.API_URL }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: client/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

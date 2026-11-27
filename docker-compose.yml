@@ -1,0 +1,61 @@
+# Local stack:  docker compose up --build
+#   API      http://localhost:4000   (Swagger UI at /api/docs)
+#   MongoDB  localhost:27017  (single-node REPLICA SET - required for transactions)
+#   Redis    localhost:6379
+# Then seed:   docker compose exec api npm run seed
+services:
+  mongo:
+    image: mongo:7
+    command: ['--replSet', 'rs0', '--bind_ip_all']
+    ports: ['27017:27017']
+    volumes: ['mongo-data:/data/db']
+    healthcheck:
+      # Initiates the replica set on first boot, then reports healthy once it is PRIMARY.
+      test: >
+        mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }"
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes'] # AOF so delayed jobs survive a restart
+    ports: ['6379:6379']
+    volumes: ['redis-data:/data']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./server
+    env_file: ./server/example.env
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongo:27017/ims?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: local-docker-secret-change-me-0123456789abcdef
+      CORS_ORIGINS: http://localhost:5173
+      COOKIE_SAMESITE: lax
+    ports: ['4000:4000']
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: ./server
+    command: ['node', 'src/worker.js']
+    env_file: ./server/example.env
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongo:27017/ims?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: local-docker-secret-change-me-0123456789abcdef
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+volumes:
+  mongo-data:
+  redis-data:

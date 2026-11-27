@@ -1,0 +1,339 @@
+openapi: 3.0.3
+info:
+  title: Inventory & Order Management API
+  version: 1.0.0
+  description: |
+    REST API for products, multi-warehouse inventory, orders and reports.
+
+    **Conventions**
+    - All money values are integers in minor units (paise). `349900` = ₹3,499.00
+    - Errors always look like `{ "error": { "code", "message", "details", "requestId" } }`
+    - Lists return `{ "data": [...], "meta": { "page", "limit", "total" } }`
+    - `POST /orders` requires an `Idempotency-Key` header
+servers:
+  - url: http://localhost:4000/api/v1
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Users
+  - name: Catalog
+  - name: Inventory
+  - name: Orders
+  - name: Reports
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Log in. Returns an access token; sets an httpOnly refresh cookie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: admin@ims.local }
+                password: { type: string, example: Admin@12345 }
+      responses:
+        '200': { description: Logged in, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Rotate the refresh token (cookie) and get a new access token
+      parameters:
+        - { in: header, name: X-Requested-With, required: true, schema: { type: string, enum: [ims-client] } }
+      responses:
+        '200': { description: New session, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Revoke the refresh-token family
+      parameters:
+        - { in: header, name: X-Requested-With, required: true, schema: { type: string, enum: [ims-client] } }
+      responses:
+        '204': { description: Logged out }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user
+      responses:
+        '200': { description: OK }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List users (ADMIN)
+      parameters: [{ $ref: '#/components/parameters/page' }, { $ref: '#/components/parameters/limit' }]
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Users]
+      summary: Create user (ADMIN)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string }
+                email: { type: string }
+                password: { type: string, minLength: 8 }
+                role: { type: string, enum: [ADMIN, MANAGER, STAFF] }
+      responses: { '201': { description: Created }, '409': { $ref: '#/components/responses/Error' } }
+  /users/{id}:
+    patch:
+      tags: [Users]
+      summary: Update name / role / isActive (ADMIN)
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses: { '200': { description: OK } }
+
+  /products:
+    get:
+      tags: [Catalog]
+      summary: List products (cached 60s)
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: includeInactive, schema: { type: boolean } }
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Catalog]
+      summary: Create product (ADMIN, MANAGER)
+      requestBody:
+        content: { application/json: { schema: { $ref: '#/components/schemas/ProductInput' } } }
+      responses: { '201': { description: Created }, '400': { $ref: '#/components/responses/Error' }, '409': { $ref: '#/components/responses/Error' } }
+  /products/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Catalog], summary: Get product, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/Error' } } }
+    patch: { tags: [Catalog], summary: Update product (ADMIN, MANAGER), responses: { '200': { description: OK } } }
+    delete: { tags: [Catalog], summary: Deactivate product (soft delete), responses: { '200': { description: OK } } }
+  /warehouses:
+    get: { tags: [Catalog], summary: List warehouses, responses: { '200': { description: OK } } }
+    post: { tags: [Catalog], summary: Create warehouse (ADMIN), responses: { '201': { description: Created } } }
+
+  /inventory:
+    get:
+      tags: [Inventory]
+      summary: Stock per product & warehouse with computed available / isLowStock (aggregation)
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { in: query, name: warehouseId, schema: { type: string } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: lowStockOnly, schema: { type: boolean } }
+      responses: { '200': { description: OK } }
+  /inventory/movements:
+    get:
+      tags: [Inventory]
+      summary: Append-only stock ledger
+      parameters:
+        - { in: query, name: productId, schema: { type: string } }
+        - { in: query, name: warehouseId, schema: { type: string } }
+        - { in: query, name: type, schema: { type: string, enum: [RECEIPT, ADJUSTMENT, RESERVATION, RELEASE, SHIPMENT] } }
+      responses: { '200': { description: OK } }
+  /inventory/receive:
+    post:
+      tags: [Inventory]
+      summary: Receive goods (any role)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId, warehouseId, quantity]
+              properties:
+                productId: { type: string }
+                warehouseId: { type: string }
+                quantity: { type: integer, minimum: 1 }
+                reason: { type: string }
+      responses: { '201': { description: Received } }
+  /inventory/adjust:
+    post:
+      tags: [Inventory]
+      summary: Stock-count correction (ADMIN, MANAGER). Cannot go below reserved.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId, warehouseId, delta, reason]
+              properties:
+                productId: { type: string }
+                warehouseId: { type: string }
+                delta: { type: integer, example: -2 }
+                reason: { type: string }
+      responses: { '201': { description: Adjusted }, '409': { $ref: '#/components/responses/Error' } }
+
+  /orders:
+    get:
+      tags: [Orders]
+      summary: List orders
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { in: query, name: status, schema: { $ref: '#/components/schemas/OrderStatus' } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: from, schema: { type: string, format: date-time } }
+        - { in: query, name: to, schema: { type: string, format: date-time } }
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Orders]
+      summary: Place an order (transaction + stock reservation). Idempotent.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Unique per logical order (e.g. a UUID generated when the form opens). Retries reuse it.
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        content: { application/json: { schema: { $ref: '#/components/schemas/OrderInput' } } }
+      responses:
+        '201':
+          description: Created (or replayed - see Idempotent-Replayed header)
+          headers:
+            Idempotent-Replayed: { schema: { type: string, enum: ['true', 'false'] } }
+          content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { description: 'INSUFFICIENT_STOCK or IDEMPOTENCY_IN_PROGRESS', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: 'IDEMPOTENCY_KEY_REUSED or PRODUCT_UNAVAILABLE', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Order with status history
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/Error' } }
+  /orders/{id}/pay:
+    post:
+      tags: [Orders]
+      summary: PENDING -> CONFIRMED (repeat = no-op). 409 ORDER_EXPIRED after the payment window.
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [paymentReference], properties: { paymentReference: { type: string } } } } }
+      responses: { '200': { description: OK }, '409': { $ref: '#/components/responses/Error' } }
+  /orders/{id}/ship:
+    post: { tags: [Orders], summary: 'CONFIRMED -> SHIPPED (onHand and reserved decrease)', parameters: [{ $ref: '#/components/parameters/id' }], responses: { '200': { description: OK } } }
+  /orders/{id}/deliver:
+    post: { tags: [Orders], summary: 'SHIPPED -> DELIVERED', parameters: [{ $ref: '#/components/parameters/id' }], responses: { '200': { description: OK } } }
+  /orders/{id}/cancel:
+    post:
+      tags: [Orders]
+      summary: 'PENDING|CONFIRMED -> CANCELLED, releases stock. Paid orders: MANAGER+'
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } }
+      responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Error' }, '409': { $ref: '#/components/responses/Error' } }
+
+  /reports/dashboard:
+    get: { tags: [Reports], summary: 'KPIs via $facet (last 30 days)', responses: { '200': { description: OK } } }
+  /reports/alerts:
+    get: { tags: [Reports], summary: Open low-stock alerts, responses: { '200': { description: OK } } }
+  /reports/sales-by-day:
+    get:
+      tags: [Reports]
+      summary: Revenue per day (ADMIN, MANAGER)
+      parameters:
+        - { in: query, name: from, schema: { type: string, format: date-time } }
+        - { in: query, name: to, schema: { type: string, format: date-time } }
+      responses: { '200': { description: OK } }
+  /reports/top-products:
+    get:
+      tags: [Reports]
+      summary: Best sellers by revenue (ADMIN, MANAGER)
+      parameters: [{ in: query, name: limit, schema: { type: integer, default: 10 } }]
+      responses: { '200': { description: OK } }
+  /reports/inventory-valuation:
+    get: { tags: [Reports], summary: Stock value per warehouse (ADMIN, MANAGER), responses: { '200': { description: OK } } }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    id: { in: path, name: id, required: true, schema: { type: string, pattern: '^[a-f0-9]{24}$' } }
+    page: { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+    limit: { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: INSUFFICIENT_STOCK }
+            message: { type: string }
+            details: {}
+            requestId: { type: string }
+    Session:
+      type: object
+      properties:
+        accessToken: { type: string }
+        user: { type: object, properties: { id: { type: string }, name: { type: string }, email: { type: string }, role: { type: string } } }
+    ProductInput:
+      type: object
+      required: [sku, name, unitPrice]
+      properties:
+        sku: { type: string, example: KB-MECH-01 }
+        name: { type: string }
+        description: { type: string }
+        category: { type: string }
+        unitPrice: { type: integer, description: minor units, example: 349900 }
+        reorderLevel: { type: integer, example: 10 }
+    OrderStatus:
+      type: string
+      enum: [PENDING, CONFIRMED, SHIPPED, DELIVERED, CANCELLED]
+    OrderInput:
+      type: object
+      required: [warehouseId, customer, items]
+      properties:
+        warehouseId: { type: string }
+        customer:
+          type: object
+          required: [name, email]
+          properties: { name: { type: string }, email: { type: string }, phone: { type: string } }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [productId, quantity]
+            properties: { productId: { type: string }, quantity: { type: integer, minimum: 1 } }
+        notes: { type: string }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        orderNumber: { type: string, example: ORD-20261121-9F3A1C2B }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              product: { type: string }
+              sku: { type: string }
+              name: { type: string }
+              unitPrice: { type: integer }
+              quantity: { type: integer }
+              lineTotal: { type: integer }
+        subtotal: { type: integer }
+        tax: { type: integer }
+        total: { type: integer }
+        currency: { type: string }
+        expiresAt: { type: string, format: date-time }
+        allowedActions: { type: array, items: { type: string } }
